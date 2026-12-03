@@ -627,7 +627,7 @@ router.post('/:id/contratar', exigirExtra('administrativo.admissoes', 'contratar
       await executeQuery(
         `INSERT INTO colaboradores (id, empresa_id, nome, funcao, cpf, rg, numero_chapa, obra_id, data_admissao, data_aso, contratado_em, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-        [...dadosColaborador, hojeBR()] // hojeBR = dia do clique em contratar
+        [...dadosColaborador, admissaoDate] // a aba do dia usa a data de admissão informada
       );
     } catch {
       // Banco antigo, ainda sem a coluna: contrata do mesmo jeito
