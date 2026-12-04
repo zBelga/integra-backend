@@ -183,6 +183,17 @@ router.post('/catalogo', podeEditar, async (req: Request, res: Response) => {
 // seus mínimos e seu histórico de entradas e saídas.
 // ─────────────────────────────────────────────────────────────
 
+/** Categoria da tela de estoque, pelo nome do EPI. Tudo que não bate cai em "Outros". */
+export const CATEGORIAS_EPI = ['Capacete', 'Óculos', 'Uniforme', 'Botas', 'Outros'] as const;
+export function categoriaDoEpi(descricao: string): string {
+  const d = String(descricao || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/capacete/.test(d)) return 'Capacete';
+  if (/oculos/.test(d)) return 'Óculos';
+  if (/bot(a|ina|inas|as)\b/.test(d)) return 'Botas';
+  if (/uniforme|camisa|calca|macacao/.test(d)) return 'Uniforme';
+  return 'Outros';
+}
+
 function situacaoEstoque(saldo: number, minimo: number): 'zerado' | 'abaixo' | 'ok' {
   if (saldo <= 0) return 'zerado';
   if (minimo > 0 && saldo < minimo) return 'abaixo';
@@ -261,7 +272,7 @@ router.get('/estoque', podeVer, async (req: Request, res: Response) => {
 
     const itens = (catalogo as any[]).map(c => {
       const s = porEpi[c.id] || { saldo: 0, minimo: 0 };
-      return { id: c.id, descricao: c.descricao, ca: c.ca || '', saldo: s.saldo, minimo: s.minimo, situacao: situacaoEstoque(s.saldo, s.minimo) };
+      return { id: c.id, descricao: c.descricao, ca: c.ca || '', categoria: categoriaDoEpi(c.descricao), saldo: s.saldo, minimo: s.minimo, situacao: situacaoEstoque(s.saldo, s.minimo) };
     });
     const alertas = itens.filter(i => i.situacao !== 'ok').length;
 
