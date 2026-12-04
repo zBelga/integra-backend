@@ -179,23 +179,81 @@ router.post('/catalogo', podeEditar, async (req: Request, res: Response) => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// ESTOQUE DE EPI — saldo, mínimo e movimentações (entrada/saída à mão)
+// ESTOQUES DE EPI — cada estoque (ex.: "Estoque obra 075") tem seu saldo,
+// seus mínimos e seu histórico de entradas e saídas.
 // ─────────────────────────────────────────────────────────────
 
-/** Situação do item em relação ao mínimo: zerado, abaixo ou ok. */
 function situacaoEstoque(saldo: number, minimo: number): 'zerado' | 'abaixo' | 'ok' {
   if (saldo <= 0) return 'zerado';
   if (minimo > 0 && saldo < minimo) return 'abaixo';
   return 'ok';
 }
 
-// GET /api/epi/estoque — todos os EPIs ativos, com saldo e mínimo
+/** Confere se o estoque existe na empresa. Devolve o id ou null. */
+async function estoqueValido(empresa: string, estoqueId: string): Promise<string | null> {
+  if (!estoqueId) return null;
+  const achado = await queryRows('SELECT id FROM epi_estoques WHERE id = ? AND empresa_id = ?', [estoqueId, empresa]);
+  return achado.length ? estoqueId : null;
+}
+
+// GET /api/epi/estoques — lista os estoques com quantos itens precisam de atenção
+router.get('/estoques', podeVer, async (req: Request, res: Response) => {
+  try {
+    const empresa = empresaDoPedido(req);
+    const [estoques, catalogo, saldos] = await Promise.all([
+      queryRows('SELECT id, nome FROM epi_estoques WHERE empresa_id = ? ORDER BY nome', [empresa]),
+      queryRows("SELECT id FROM epi_catalogo WHERE empresa_id = ? AND status = 'ativo'", [empresa]),
+      queryRows('SELECT estoque_id, epi_id, saldo, minimo FROM epi_estoque WHERE empresa_id = ?', [empresa]),
+    ]);
+
+    const totalEpis = (catalogo as any[]).length;
+    const lista = (estoques as any[]).map(e => {
+      const deste = (saldos as any[]).filter(x => x.estoque_id === e.id);
+      const ok = deste.filter(x => situacaoEstoque(Number(x.saldo) || 0, Number(x.minimo) || 0) === 'ok').length;
+      return { id: e.id, nome: e.nome, alertas: Math.max(totalEpis - ok, 0) };
+    });
+
+    res.json({ success: true, data: { estoques: lista, totalEpis } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || 'Erro ao carregar os estoques.' });
+  }
+});
+
+// POST /api/epi/estoques — cria um estoque (ex.: "Estoque obra 075")
+router.post('/estoques', podeEditar, async (req: Request, res: Response) => {
+  try {
+    const empresa = empresaDoPedido(req);
+    const nome = String(req.body?.nome || '').trim();
+    if (!nome) return res.status(400).json({ success: false, error: 'Dê um nome para o estoque.' });
+
+    const repetido = await queryRows(
+      'SELECT id FROM epi_estoques WHERE empresa_id = ? AND UPPER(TRIM(nome)) = ?',
+      [empresa, nome.toUpperCase()]
+    );
+    if (repetido.length) return res.status(400).json({ success: false, error: 'Já existe um estoque com esse nome.' });
+
+    const id = novoId('epiestq');
+    await executeQuery(
+      `INSERT INTO epi_estoques (id, empresa_id, nome, created_at, updated_at)
+       VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      [id, empresa, nome]
+    );
+    res.json({ success: true, message: 'Estoque criado.', data: { id, nome } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || 'Erro ao criar o estoque.' });
+  }
+});
+
+// GET /api/epi/estoque?estoque_id=... — EPIs ativos com saldo e mínimo deste estoque
 router.get('/estoque', podeVer, async (req: Request, res: Response) => {
   try {
     const empresa = empresaDoPedido(req);
+    const estoqueId = await estoqueValido(empresa, String(req.query.estoque_id || ''));
+    if (!estoqueId) return res.status(404).json({ success: false, error: 'Estoque não encontrado.' });
+
     const [catalogo, estoque] = await Promise.all([
       queryRows("SELECT id, descricao, ca FROM epi_catalogo WHERE empresa_id = ? AND status = 'ativo' ORDER BY descricao", [empresa]),
-      queryRows('SELECT epi_id, saldo, minimo FROM epi_estoque WHERE empresa_id = ?', [empresa]),
+      queryRows('SELECT epi_id, saldo, minimo FROM epi_estoque WHERE empresa_id = ? AND estoque_id = ?', [empresa, estoqueId]),
     ]);
 
     const porEpi: Record<string, { saldo: number; minimo: number }> = {};
@@ -213,11 +271,14 @@ router.get('/estoque', podeVer, async (req: Request, res: Response) => {
   }
 });
 
-// PUT /api/epi/estoque/:epiId/minimo — define o estoque mínimo do item
+// PUT /api/epi/estoque/:epiId/minimo — define o mínimo do item neste estoque
 router.put('/estoque/:epiId/minimo', podeEditar, async (req: Request, res: Response) => {
   try {
     const empresa = empresaDoPedido(req);
     const epiId = String(req.params.epiId);
+    const estoqueId = await estoqueValido(empresa, String(req.body?.estoque_id || ''));
+    if (!estoqueId) return res.status(404).json({ success: false, error: 'Estoque não encontrado.' });
+
     const minimo = Math.floor(Number(req.body?.minimo));
     if (!Number.isFinite(minimo) || minimo < 0) {
       return res.status(400).json({ success: false, error: 'O mínimo precisa ser um número igual ou maior que zero.' });
@@ -226,17 +287,20 @@ router.put('/estoque/:epiId/minimo', podeEditar, async (req: Request, res: Respo
     const epi = await queryRows('SELECT id FROM epi_catalogo WHERE id = ? AND empresa_id = ?', [epiId, empresa]);
     if (!epi.length) return res.status(404).json({ success: false, error: 'EPI não encontrado no catálogo.' });
 
-    const existente = await queryRows('SELECT id FROM epi_estoque WHERE empresa_id = ? AND epi_id = ?', [empresa, epiId]);
+    const existente = await queryRows(
+      'SELECT id FROM epi_estoque WHERE empresa_id = ? AND estoque_id = ? AND epi_id = ?',
+      [empresa, estoqueId, epiId]
+    );
     if (existente.length) {
       await executeQuery(
-        'UPDATE epi_estoque SET minimo = ?, updated_at = CURRENT_TIMESTAMP WHERE empresa_id = ? AND epi_id = ?',
-        [minimo, empresa, epiId]
+        'UPDATE epi_estoque SET minimo = ?, updated_at = CURRENT_TIMESTAMP WHERE empresa_id = ? AND estoque_id = ? AND epi_id = ?',
+        [minimo, empresa, estoqueId, epiId]
       );
     } else {
       await executeQuery(
-        `INSERT INTO epi_estoque (id, empresa_id, epi_id, saldo, minimo, created_at, updated_at)
-         VALUES (?, ?, ?, 0, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-        [novoId('epiest'), empresa, epiId, minimo]
+        `INSERT INTO epi_estoque (id, empresa_id, estoque_id, epi_id, saldo, minimo, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 0, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        [novoId('epiest'), empresa, estoqueId, epiId, minimo]
       );
     }
 
@@ -246,10 +310,13 @@ router.put('/estoque/:epiId/minimo', podeEditar, async (req: Request, res: Respo
   }
 });
 
-// POST /api/epi/movimentos — lança entrada ou saída
+// POST /api/epi/movimentos — lança entrada ou saída num estoque
 router.post('/movimentos', podeEditar, async (req: Request, res: Response) => {
   try {
     const empresa = empresaDoPedido(req);
+    const estoqueId = await estoqueValido(empresa, String(req.body?.estoque_id || ''));
+    if (!estoqueId) return res.status(404).json({ success: false, error: 'Estoque não encontrado.' });
+
     const epiId = String(req.body?.epi_id || '').trim();
     const tipo = String(req.body?.tipo || '').trim();
     const quantidade = Math.floor(Number(req.body?.quantidade));
@@ -266,7 +333,10 @@ router.post('/movimentos', podeEditar, async (req: Request, res: Response) => {
     const epi = await queryRows('SELECT id FROM epi_catalogo WHERE id = ? AND empresa_id = ?', [epiId, empresa]);
     if (!epi.length) return res.status(404).json({ success: false, error: 'EPI não encontrado no catálogo.' });
 
-    const atual = await queryRows('SELECT id, saldo FROM epi_estoque WHERE empresa_id = ? AND epi_id = ?', [empresa, epiId]);
+    const atual = await queryRows(
+      'SELECT id, saldo FROM epi_estoque WHERE empresa_id = ? AND estoque_id = ? AND epi_id = ?',
+      [empresa, estoqueId, epiId]
+    );
     const saldoAtual = atual.length ? Number(atual[0].saldo) || 0 : 0;
 
     if (tipo === 'saida' && quantidade > saldoAtual) {
@@ -276,21 +346,21 @@ router.post('/movimentos', podeEditar, async (req: Request, res: Response) => {
     const novoSaldo = tipo === 'entrada' ? saldoAtual + quantidade : saldoAtual - quantidade;
 
     await executeQuery(
-      `INSERT INTO epi_movimentos (id, empresa_id, epi_id, tipo, quantidade, data, colaborador_nome, observacao, lancado_por, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-      [novoId('epimov'), empresa, epiId, tipo, quantidade, data, colaborador, observacao, req.user?.nome || '']
+      `INSERT INTO epi_movimentos (id, empresa_id, estoque_id, epi_id, tipo, quantidade, data, colaborador_nome, observacao, lancado_por, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      [novoId('epimov'), empresa, estoqueId, epiId, tipo, quantidade, data, colaborador, observacao, req.user?.nome || '']
     );
 
     if (atual.length) {
       await executeQuery(
-        'UPDATE epi_estoque SET saldo = ?, updated_at = CURRENT_TIMESTAMP WHERE empresa_id = ? AND epi_id = ?',
-        [novoSaldo, empresa, epiId]
+        'UPDATE epi_estoque SET saldo = ?, updated_at = CURRENT_TIMESTAMP WHERE empresa_id = ? AND estoque_id = ? AND epi_id = ?',
+        [novoSaldo, empresa, estoqueId, epiId]
       );
     } else {
       await executeQuery(
-        `INSERT INTO epi_estoque (id, empresa_id, epi_id, saldo, minimo, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-        [novoId('epiest'), empresa, epiId, novoSaldo]
+        `INSERT INTO epi_estoque (id, empresa_id, estoque_id, epi_id, saldo, minimo, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        [novoId('epiest'), empresa, estoqueId, epiId, novoSaldo]
       );
     }
 
@@ -300,19 +370,22 @@ router.post('/movimentos', podeEditar, async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/epi/movimentos?epi_id=... — histórico (mais recentes primeiro)
+// GET /api/epi/movimentos?estoque_id=...&epi_id=... — histórico do estoque (mais recentes primeiro)
 router.get('/movimentos', podeVer, async (req: Request, res: Response) => {
   try {
     const empresa = empresaDoPedido(req);
+    const estoqueId = await estoqueValido(empresa, String(req.query.estoque_id || ''));
+    if (!estoqueId) return res.status(404).json({ success: false, error: 'Estoque não encontrado.' });
+
     const epiId = String(req.query.epi_id || '').trim();
-    const where = epiId ? 'AND m.epi_id = ?' : '';
-    const params: any[] = epiId ? [empresa, epiId] : [empresa];
+    const filtroEpi = epiId ? 'AND m.epi_id = ?' : '';
+    const params: any[] = epiId ? [empresa, estoqueId, epiId] : [empresa, estoqueId];
     const linhas = await queryRows(
       `SELECT m.id, m.epi_id, c.descricao AS epi_descricao, m.tipo, m.quantidade, m.data,
               m.colaborador_nome, m.observacao, m.lancado_por
          FROM epi_movimentos m
          LEFT JOIN epi_catalogo c ON c.id = m.epi_id
-        WHERE m.empresa_id = ? ${where}
+        WHERE m.empresa_id = ? AND m.estoque_id = ? ${filtroEpi}
         ORDER BY m.data DESC, m.created_at DESC
         LIMIT 300`,
       params
