@@ -407,4 +407,35 @@ router.get('/movimentos', podeVer, async (req: Request, res: Response) => {
   }
 });
 
+// PUT /api/epi/catalogo/:id — edita o nome e o CA de um EPI do catálogo
+router.put('/catalogo/:id', podeEditar, async (req: Request, res: Response) => {
+  try {
+    const empresa = empresaDoPedido(req);
+    const id = String(req.params.id);
+    const descricao = String(req.body?.descricao || '').trim();
+    const ca = String(req.body?.ca || '').trim();
+    if (!descricao) return res.status(400).json({ success: false, error: 'Informe o nome do EPI.' });
+
+    const atual = await queryRows('SELECT id FROM epi_catalogo WHERE id = ? AND empresa_id = ?', [id, empresa]);
+    if (!atual.length) return res.status(404).json({ success: false, error: 'EPI não encontrado no catálogo.' });
+
+    const repetido = await queryRows(
+      `SELECT id FROM epi_catalogo
+        WHERE empresa_id = ? AND id <> ? AND UPPER(TRIM(descricao)) = ? AND UPPER(TRIM(COALESCE(ca,''))) = ?`,
+      [empresa, id, descricao.toUpperCase(), ca.toUpperCase()]
+    );
+    if (repetido.length) {
+      return res.status(400).json({ success: false, error: 'Já existe outro EPI com esse mesmo nome e CA.' });
+    }
+
+    await executeQuery(
+      'UPDATE epi_catalogo SET descricao = ?, ca = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND empresa_id = ?',
+      [descricao, ca, id, empresa]
+    );
+    res.json({ success: true, message: 'EPI atualizado.', data: { id, descricao, ca } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || 'Erro ao atualizar o EPI.' });
+  }
+});
+
 export default router;
