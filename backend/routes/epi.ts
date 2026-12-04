@@ -155,15 +155,19 @@ router.post('/catalogo', podeEditar, async (req: Request, res: Response) => {
     const empresa = empresaDoPedido(req);
     const descricao = String(req.body?.descricao || '').trim();
     const ca = String(req.body?.ca || '').trim();
-    if (!descricao) return res.status(400).json({ success: false, error: 'Informe a descrição do EPI.' });
+    if (!descricao) return res.status(400).json({ success: false, error: 'Informe o nome do EPI.' });
 
-    const repetido = await queryRows(
-      `SELECT id FROM epi_catalogo
+    const igual = await queryRows(
+      `SELECT id, status FROM epi_catalogo
         WHERE empresa_id = ? AND UPPER(TRIM(descricao)) = ? AND UPPER(TRIM(COALESCE(ca,''))) = ?`,
       [empresa, descricao.toUpperCase(), ca.toUpperCase()]
     );
-    if (repetido.length) {
-      return res.status(400).json({ success: false, error: 'Esse EPI já está no catálogo com esse mesmo CA.' });
+    if (igual.length) {
+      const ativo = igual.find((x: any) => x.status === 'ativo');
+      if (ativo) return res.status(400).json({ success: false, error: 'Esse EPI já está cadastrado com esse mesmo CA.' });
+      // Estava excluído: volta à lista com o mesmo cadastro (e o histórico continua)
+      await executeQuery("UPDATE epi_catalogo SET status = 'ativo', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND empresa_id = ?", [igual[0].id, empresa]);
+      return res.json({ success: true, message: 'EPI reativado.', data: { id: igual[0].id, descricao, ca } });
     }
 
     const id = novoId('epic');
@@ -172,7 +176,7 @@ router.post('/catalogo', podeEditar, async (req: Request, res: Response) => {
        VALUES (?, ?, ?, ?, 'ativo', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
       [id, empresa, descricao, ca]
     );
-    res.json({ success: true, data: { id, descricao, ca } });
+    res.json({ success: true, message: 'EPI cadastrado.', data: { id, descricao, ca } });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message || 'Erro ao cadastrar o EPI.' });
   }
@@ -435,6 +439,43 @@ router.put('/catalogo/:id', podeEditar, async (req: Request, res: Response) => {
     res.json({ success: true, message: 'EPI atualizado.', data: { id, descricao, ca } });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message || 'Erro ao atualizar o EPI.' });
+  }
+});
+
+// GET /api/epi/catalogo — EPIs geral (ativos), com a categoria de cada um
+router.get('/catalogo', podeVer, async (req: Request, res: Response) => {
+  try {
+    const empresa = empresaDoPedido(req);
+    const linhas = await queryRows(
+      "SELECT id, descricao, ca FROM epi_catalogo WHERE empresa_id = ? AND status = 'ativo' ORDER BY descricao",
+      [empresa]
+    );
+    const itens = (linhas as any[]).map(l => ({
+      id: l.id,
+      descricao: l.descricao,
+      ca: l.ca || '',
+      categoria: categoriaDoEpi(l.descricao),
+    }));
+    res.json({ success: true, data: itens });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || 'Erro ao carregar os EPIs.' });
+  }
+});
+
+// DELETE /api/epi/catalogo/:id — exclui o EPI da lista (fica guardado, sem apagar o histórico)
+router.delete('/catalogo/:id', podeEditar, async (req: Request, res: Response) => {
+  try {
+    const empresa = empresaDoPedido(req);
+    const id = String(req.params.id);
+    const atual = await queryRows('SELECT id FROM epi_catalogo WHERE id = ? AND empresa_id = ?', [id, empresa]);
+    if (!atual.length) return res.status(404).json({ success: false, error: 'EPI não encontrado.' });
+    await executeQuery(
+      "UPDATE epi_catalogo SET status = 'inativo', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND empresa_id = ?",
+      [id, empresa]
+    );
+    res.json({ success: true, message: 'EPI excluído da lista.' });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || 'Erro ao excluir o EPI.' });
   }
 });
 
