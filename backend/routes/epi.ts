@@ -11,7 +11,7 @@
  */
 import { Router, Request, Response } from 'express';
 import { queryRows, executeQuery } from '../db.js';
-import { exigirTela, empresaDoPedido } from '../utils/permissoes.js';
+import { exigirTela, exigirAlgumaTela, empresaDoPedido } from '../utils/permissoes.js';
 
 const router = Router();
 
@@ -33,7 +33,8 @@ function novoId(prefixo: string): string {
 // ─────────────────────────────────────────────────────────────
 // GET /api/epi/config — tudo que as telas precisam, de uma vez
 // ─────────────────────────────────────────────────────────────
-router.get('/config', podeVer, async (req: Request, res: Response) => {
+// Config (grupos, kits, catálogo) alimenta também o gerador de fichas
+router.get('/config', exigirAlgumaTela([TELA, 'gerador.documentos']), async (req: Request, res: Response) => {
   try {
     const empresa = empresaDoPedido(req);
 

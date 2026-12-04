@@ -136,15 +136,28 @@ export const CATALOGO: ModuloInfo[] = [
     ],
   },
   {
+    id: 'gerador',
+    nome: 'Gerador de documentos',
+    descricao: 'Formulários preenchidos com os dados do Efetivo',
+    telas: [
+      {
+        id: 'documentos',
+        nome: 'Gerar documentos',
+        descricao: 'Ficha de EPI, relatório de atividades e movimentação de pessoal',
+        extras: [{ id: 'gerar', nome: 'Gerar documento', descricao: 'Baixar o formulário preenchido em PDF ou Word' }],
+      },
+    ],
+  },
+  {
     id: 'seguranca',
     nome: 'Segurança & EPIs',
-    descricao: 'Fichas e entrega de equipamento de proteção',
+    descricao: 'Estoque de EPI e kits por função',
     telas: [
       {
         id: 'epis',
-        nome: 'Ficha de EPI',
-        descricao: 'Gerar a ficha de entrega e manter os kits por função',
-        extras: [{ id: 'gerar', nome: 'Gerar documento', descricao: 'Baixar a ficha preenchida em PDF' }],
+        nome: 'Controle de EPI',
+        descricao: 'Saldo e mínimo do estoque de EPI, entradas e saídas, e os kits de cada função',
+        extras: [],
       },
     ],
   },
