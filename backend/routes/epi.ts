@@ -155,6 +155,7 @@ router.post('/catalogo', podeEditar, async (req: Request, res: Response) => {
     const empresa = empresaDoPedido(req);
     const descricao = String(req.body?.descricao || '').trim();
     const ca = String(req.body?.ca || '').trim();
+    const categoria = categoriaValida(req.body?.categoria) || categoriaDoEpi(descricao);
     if (!descricao) return res.status(400).json({ success: false, error: 'Informe o nome do EPI.' });
 
     const igual = await queryRows(
@@ -166,17 +167,20 @@ router.post('/catalogo', podeEditar, async (req: Request, res: Response) => {
       const ativo = igual.find((x: any) => x.status === 'ativo');
       if (ativo) return res.status(400).json({ success: false, error: 'Esse EPI já está cadastrado com esse mesmo CA.' });
       // Estava excluído: volta à lista com o mesmo cadastro (e o histórico continua)
-      await executeQuery("UPDATE epi_catalogo SET status = 'ativo', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND empresa_id = ?", [igual[0].id, empresa]);
-      return res.json({ success: true, message: 'EPI reativado.', data: { id: igual[0].id, descricao, ca } });
+      await executeQuery(
+        "UPDATE epi_catalogo SET status = 'ativo', categoria = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND empresa_id = ?",
+        [categoria, igual[0].id, empresa]
+      );
+      return res.json({ success: true, message: 'EPI reativado.', data: { id: igual[0].id, descricao, ca, categoria } });
     }
 
     const id = novoId('epic');
     await executeQuery(
-      `INSERT INTO epi_catalogo (id, empresa_id, descricao, ca, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'ativo', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-      [id, empresa, descricao, ca]
+      `INSERT INTO epi_catalogo (id, empresa_id, descricao, ca, categoria, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'ativo', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      [id, empresa, descricao, ca, categoria]
     );
-    res.json({ success: true, message: 'EPI cadastrado.', data: { id, descricao, ca } });
+    res.json({ success: true, message: 'EPI cadastrado.', data: { id, descricao, ca, categoria } });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message || 'Erro ao cadastrar o EPI.' });
   }
@@ -196,6 +200,17 @@ export function categoriaDoEpi(descricao: string): string {
   if (/bot(a|ina|inas|as)\b/.test(d)) return 'Botas';
   if (/uniforme|camisa|calca|macacao/.test(d)) return 'Uniforme';
   return 'Outros';
+}
+
+/** Devolve a categoria se for uma das cinco válidas; senão, null. */
+export function categoriaValida(c: unknown): string | null {
+  const v = String(c || '').trim();
+  return (CATEGORIAS_EPI as readonly string[]).includes(v) ? v : null;
+}
+
+/** Categoria gravada no cadastro; sem ela, cai na classificação pelo nome. */
+export function categoriaDoRegistro(row: any): string {
+  return categoriaValida(row?.categoria) || categoriaDoEpi(row?.descricao);
 }
 
 function situacaoEstoque(saldo: number, minimo: number): 'zerado' | 'abaixo' | 'ok' {
@@ -267,7 +282,7 @@ router.get('/estoque', podeVer, async (req: Request, res: Response) => {
     if (!estoqueId) return res.status(404).json({ success: false, error: 'Estoque não encontrado.' });
 
     const [catalogo, estoque] = await Promise.all([
-      queryRows("SELECT id, descricao, ca FROM epi_catalogo WHERE empresa_id = ? AND status = 'ativo' ORDER BY descricao", [empresa]),
+      queryRows("SELECT id, descricao, ca, categoria FROM epi_catalogo WHERE empresa_id = ? AND status = 'ativo' ORDER BY descricao", [empresa]),
       queryRows('SELECT epi_id, saldo, minimo FROM epi_estoque WHERE empresa_id = ? AND estoque_id = ?', [empresa, estoqueId]),
     ]);
 
@@ -276,7 +291,7 @@ router.get('/estoque', podeVer, async (req: Request, res: Response) => {
 
     const itens = (catalogo as any[]).map(c => {
       const s = porEpi[c.id] || { saldo: 0, minimo: 0 };
-      return { id: c.id, descricao: c.descricao, ca: c.ca || '', categoria: categoriaDoEpi(c.descricao), saldo: s.saldo, minimo: s.minimo, situacao: situacaoEstoque(s.saldo, s.minimo) };
+      return { id: c.id, descricao: c.descricao, ca: c.ca || '', categoria: categoriaDoRegistro(c), saldo: s.saldo, minimo: s.minimo, situacao: situacaoEstoque(s.saldo, s.minimo) };
     });
     const alertas = itens.filter(i => i.situacao !== 'ok').length;
 
@@ -420,8 +435,10 @@ router.put('/catalogo/:id', podeEditar, async (req: Request, res: Response) => {
     const ca = String(req.body?.ca || '').trim();
     if (!descricao) return res.status(400).json({ success: false, error: 'Informe o nome do EPI.' });
 
-    const atual = await queryRows('SELECT id FROM epi_catalogo WHERE id = ? AND empresa_id = ?', [id, empresa]);
+    const atual = await queryRows('SELECT id, categoria FROM epi_catalogo WHERE id = ? AND empresa_id = ?', [id, empresa]);
     if (!atual.length) return res.status(404).json({ success: false, error: 'EPI não encontrado no catálogo.' });
+    // Categoria nova só se for uma das cinco; sem ela, mantém a que já está
+    const categoria = categoriaValida(req.body?.categoria) || categoriaDoRegistro(atual[0]);
 
     const repetido = await queryRows(
       `SELECT id FROM epi_catalogo
@@ -433,10 +450,10 @@ router.put('/catalogo/:id', podeEditar, async (req: Request, res: Response) => {
     }
 
     await executeQuery(
-      'UPDATE epi_catalogo SET descricao = ?, ca = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND empresa_id = ?',
-      [descricao, ca, id, empresa]
+      'UPDATE epi_catalogo SET descricao = ?, ca = ?, categoria = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND empresa_id = ?',
+      [descricao, ca, categoria, id, empresa]
     );
-    res.json({ success: true, message: 'EPI atualizado.', data: { id, descricao, ca } });
+    res.json({ success: true, message: 'EPI atualizado.', data: { id, descricao, ca, categoria } });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message || 'Erro ao atualizar o EPI.' });
   }
@@ -447,14 +464,14 @@ router.get('/catalogo', podeVer, async (req: Request, res: Response) => {
   try {
     const empresa = empresaDoPedido(req);
     const linhas = await queryRows(
-      "SELECT id, descricao, ca FROM epi_catalogo WHERE empresa_id = ? AND status = 'ativo' ORDER BY descricao",
+      "SELECT id, descricao, ca, categoria FROM epi_catalogo WHERE empresa_id = ? AND status = 'ativo' ORDER BY descricao",
       [empresa]
     );
     const itens = (linhas as any[]).map(l => ({
       id: l.id,
       descricao: l.descricao,
       ca: l.ca || '',
-      categoria: categoriaDoEpi(l.descricao),
+      categoria: categoriaDoRegistro(l),
     }));
     res.json({ success: true, data: itens });
   } catch (err: any) {
